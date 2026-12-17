@@ -247,9 +247,11 @@ const DREAMS=['INTERFERENCE','TUNNEL','TRUCHET','ORDERED DITHER','MOIRE','DATA R
 
 const GLY='░▒▓/\\|_-=+*<>01#%';
 function parse(s){const out=[];let key=false;for(const ch of s){if(ch==='['){key=true;continue}if(ch===']'){key=false;continue}out.push({c:ch,k:key})}return out}
-function scramble(el,chars,r,now){
+const vq=[];
+function scramble(el,chars,r,now,style){
   const n=chars.length,cut=Math.floor(r*n);
   if(cut===el._cut&&(r>=1||r<=0||now-(el._t||0)<90))return;
+  if(style){const from=Math.max(0,el._cut||0);for(let j=Math.max(from,cut-26);j<cut;j++){const c=chars[j].c;vq.push({c,style})}if(vq.length>26)vq.splice(0,vq.length-26)}
   el._cut=cut;el._t=now;let h='';
   for(let j=0;j<n;j++){const o=chars[j];
     if(o.c==='\n'){h+='\n';continue}
@@ -623,10 +625,41 @@ function startAudio(){
     const sq=ctx.createOscillator();sq.type='square';sq.frequency.value=2;const sg=ctx.createGain();sg.gain.value=.5;sq.connect(sg);sg.connect(g4.gain);sq.start();
     const wh=ctx.createGain();wh.gain.value=.05;wh.connect(v4);osc('sine',1760,wh);osc('sine',1771,wh);
     const v5=voice(.075,.76);const f5=ctx.createBiquadFilter();f5.type='lowpass';f5.frequency.value=700;f5.connect(v5);osc('sawtooth',58.27,f5);osc('sawtooth',233.08,f5,12);osc('sine',466.16,f5,-20);lfo(.21,300,f5.frequency);
+    // the voice: a saw through three vowel formants, crushed, ring-modulated and smeared. It mouths the text as it decodes.
+    {const venv=ctx.createGain();venv.gain.value=0;const vsrc=ctx.createGain();vsrc.gain.value=1;
+     const vo=osc('sawtooth',95,vsrc);const breath=ctx.createBufferSource();breath.buffer=nb;breath.loop=true;const bG=ctx.createGain();bG.gain.value=.12;breath.connect(bG);bG.connect(vsrc);breath.start();
+     const F=[730,1090,2440].map((f,i)=>{const b=ctx.createBiquadFilter();b.type='bandpass';b.frequency.value=f;b.Q.value=9;const g=ctx.createGain();g.gain.value=[1,.6,.3][i];vsrc.connect(b);b.connect(g);g.connect(venv);return b});
+     const crush=ctx.createWaveShaper();const cv=new Float32Array(2048);for(let i=0;i<2048;i++){const x=i/1023.5-1;cv[i]=Math.round(x*7)/7}crush.curve=cv;
+     const ring=ctx.createGain();ring.gain.value=.55;const ro=ctx.createOscillator();ro.frequency.value=47;const rg=ctx.createGain();rg.gain.value=.4;ro.connect(rg);rg.connect(ring.gain);ro.start();
+     const vdel=ctx.createDelay(.5);vdel.delayTime.value=.115;const vfb=ctx.createGain();vfb.gain.value=.38;const vout=ctx.createGain();vout.gain.value=2;
+     venv.connect(crush);crush.connect(ring);ring.connect(vout);ring.connect(vdel);vdel.connect(vfb);vfb.connect(vdel);vdel.connect(vout);vout.connect(master);
+     const cn=ctx.createBufferSource();cn.buffer=nb;cn.loop=true;const hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=3200;const cG=ctx.createGain();cG.gain.value=0;cn.connect(hp);hp.connect(cG);cG.connect(vout);cn.start();
+     audio.voice={vo,F,venv,cG,rg,vdel}}
     // warm chord: memories and the release
     const ch=ctx.createGain();ch.gain.value=0;ch.connect(master);[110,138.59,164.81,220,329.63].forEach(f=>osc('sine',f,ch));audio.chord=ch;
     audio.on=true;$('snd').textContent='Sound on';$('snd').setAttribute('aria-pressed','true');
   }catch(e){audio.on=false}
+}
+const FORM={a:[730,1090,2440],e:[530,1840,2480],i:[270,2290,3010],o:[570,840,2410],u:[300,870,2240],y:[270,2290,3010]};
+// one voice per fragment: watcher, rememberer, dreamer, counter (flat, mechanical), the one who is left (low, breathy). Memories speak almost clean.
+const VOICES=[{pitch:98,vary:.25,shift:1,gain:.5,ring:.4},{pitch:110,vary:.38,shift:1.05,gain:.5,ring:.45},{pitch:124,vary:.55,shift:1.12,gain:.45,ring:.3},{pitch:82,vary:.03,shift:.92,gain:.55,ring:.5},{pitch:70,vary:.3,shift:.84,gain:.6,ring:.22}];
+const MEM_VOICE={pitch:138,vary:.3,shift:1.08,gain:.42,ring:.05};
+function speak(ch,st){
+  const V=audio.voice;if(!V||!audio.on)return;const t=audio.ctx.currentTime,c=ch.toLowerCase();
+  if(c<'a'||c>'z')return;
+  V.vo.frequency.setTargetAtTime(st.pitch*(1+(Math.random()-.5)*st.vary)*(Math.random()<.06?.5:1),t,.015);
+  V.rg.gain.setTargetAtTime(st.ring,t,.05);
+  if(FORM[c]){const f=FORM[c];V.F.forEach((b,i)=>b.frequency.setTargetAtTime(f[i]*st.shift,t,.018));
+    V.venv.gain.cancelScheduledValues(t);V.venv.gain.setTargetAtTime(st.gain,t,.012);V.venv.gain.setTargetAtTime(0,t+.075,.04)}
+  else if('sfthkpcxzq'.includes(c)){V.cG.gain.cancelScheduledValues(t);V.cG.gain.setValueAtTime(st.gain*.22,t);V.cG.gain.exponentialRampToValueAtTime(.0005,t+.05)}
+  else{V.venv.gain.cancelScheduledValues(t);V.venv.gain.setTargetAtTime(st.gain*.45,t,.01);V.venv.gain.setTargetAtTime(0,t+.04,.03)}
+}
+let lastSyl=0;
+function voicePump(now){
+  if(!vq.length||now-lastSyl<58)return;lastSyl=now;const it=vq.shift();
+  if(it.c===' '||it.c==='\n'){lastSyl=now+(it.c===' '?20:160);return}
+  speak(it.c,it.style);
+  if(FORM[it.c.toLowerCase()]&&Math.random()<.09&&!state.calm){vq.unshift(it,it)} // stutter
 }
 function audioTick(){
   if(!audio.ctx)return;const t=audio.ctx.currentTime,rel=state.mode==='released',mem=state.mode==='memory';
@@ -710,7 +743,7 @@ function release(){state.mode='released';state.relAt=performance.now();closeTerm
   setTimeout(()=>{$('end').style.display='grid';$('again').focus({preventScroll:true})},6800);
 }
 function reset(full){
-  scrollTo(0,0);state.p=state.pt=0;state.voidAt=0;fragEls.forEach(f=>f.say._cut=-1);
+  vq.length=0;scrollTo(0,0);state.p=state.pt=0;state.voidAt=0;fragEls.forEach(f=>f.say._cut=-1);
   if(full){state.mems.fill(false);FLASH.forEach(f=>f.seen=false);shards.forEach(s=>s.position.copy(s.userData.home))}
 }
 $('again').addEventListener('click',()=>{$('end').style.display='none';lock(false);$('hud').classList.add('on');reset(true);state.mode='fall';pu.uRelease.value=0;core.scale.setScalar(1)});
@@ -809,7 +842,7 @@ function update(now,forceP){
   // memories and intrusions
   let mem=0;
   if(mode==='memory'){const m=state.mem;if(!m.skip&&devOpen()&&$('dHold').checked&&now-m.at>5000)m.at=now-5000;const el=now-m.at;mem=Math.min(sstep(0,650,el),1-sstep(MEM_MS-650,MEM_MS,el));
-    pu.uMemId.value=m.i;pu.uMemT.value=el/1000;scramble($('memTxt'),MEMS[m.i].chars,clamp((el-900)/3400),now);
+    pu.uMemId.value=m.i;pu.uMemT.value=el/1000;scramble($('memTxt'),MEMS[m.i].chars,clamp((el-900)/3400),now,MEM_VOICE);
     if(el>=MEM_MS)endMemory();
   }else{
     if(mode==='fall'&&forceP===undefined)for(const f of FLASH){if(!f.seen&&prevP<f.p&&p>=f.p){f.seen=true;state.flash={id:f.id,at:now,t:f.t};$('sub').textContent=f.t}}
@@ -826,7 +859,7 @@ function update(now,forceP){
     if(i===4){const k=clamp((p-.84)/.1);r=k;o=sstep(0,.2,k)*(state.termOpen?.25:1)}
     else if(p>a&&p<b){const k=(p-a)/(b-a);r=clamp(Math.min(k/.4,(1-k)/.16));o=sstep(0,.12,k)*(1-sstep(.86,1,k))}
     if(mode!=='fall'&&mode!=='dump')o=0;
-    fragEls[i].el.style.opacity=o.toFixed(3);if(o>0)scramble(fragEls[i].say,FRAGS[i].chars,r,now);
+    fragEls[i].el.style.opacity=o.toFixed(3);if(o>0)scramble(fragEls[i].say,FRAGS[i].chars,r,now,VOICES[i]);
   }
   // hot spots
   if(mode==='fall'&&state.offered>=0&&!state.termOpen)place($('echoBtn'),shards[state.offered].position);else $('echoBtn').style.display='none';
@@ -850,13 +883,14 @@ function update(now,forceP){
       h.textContent=msg;h.classList.toggle('pulse',pulse)}
     else if(mode!=='dump'){h.textContent='';h.classList.remove('pulse')}
   }
+  voicePump(now);
   if(now-lastAudio>120){lastAudio=now;audioTick()}
 }
 function draw(){renderer.setRenderTarget(rt);
   if(state.mode==='viewer'){renderer.setClearColor(0x000000,1);renderer.render(viewer.scene,viewer.cam)}else renderer.render(scene,cam);
   renderer.setRenderTarget(null);renderer.render(post.scene,post.cam)}
 function loop(now){requestAnimationFrame(loop);if(document.hidden)return;update(now);draw()}
-window.__vw={state,renderAt(p,ms){for(let i=0;i<42;i++)update(ms+i*16,p);draw()},enter,openTerm,dump,release,playMemory,openViewer,closeViewer,slots};
+window.__vw={state,renderAt(p,ms){for(let i=0;i<42;i++)update(ms+i*16,p);draw()},enter,openTerm,dump,release,playMemory,openViewer,closeViewer,slots,audio,vq,speak:(c,i)=>speak(c,VOICES[i||0])};
 if(!window.__NOLOOP)requestAnimationFrame(loop);else{update(0,0);draw()}
 })();
 </script>
